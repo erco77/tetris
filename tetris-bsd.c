@@ -18,21 +18,10 @@ void EndTerminal(void)
     }
 }
 
-/* WHEN USER HITS ^C -- WE MUST RESET TERMINAL BACK TO NORMAL */
-void SIGINTTrap()
-{
-    signal(SIGINT, SIGINTTrap);
-    EndTerminal();
-    ClearScreen();
-    fflush(stdout);
-    fprintf(stderr,"SIGINT: terminating\n");
-    exit(1);
-}
-
 /* put terminal in raw mode - see termio(7I) for modes */
 void InitTerminal(void)
 {
-    if (!isatty(fileno(stdin))) {
+    if (!isatty(fileno(stdin)) || !isatty(fileno(stdout))) {
         fprintf(stderr, "not on a tty\n");
         exit(1);
     }
@@ -46,7 +35,8 @@ void InitTerminal(void)
     G_tio.c_oflag &= ~(OPOST);
     G_tio.c_cflag |= (CS8);
     */
-    G_tio.c_lflag &= ~(ECHO | ICANON | IEXTEN | ISIG);   /* echo off, no cooking or signals */
+    G_tio.c_lflag &= ~(ECHO | ICANON | IEXTEN);   /* echo off, no cooking */
+    G_tio.c_lflag |= ISIG;                               /* keep Ctrl-C */
     G_tio.c_cc[VMIN] = 0; G_tio.c_cc[VTIME] = 0;         /* no waiting */
     if (tcsetattr(fileno(stdin), TCSAFLUSH, &G_tio) < 0) {
         fprintf(stderr, "can't set tty settings\n");
@@ -71,7 +61,7 @@ int ReadKey(void)
     switch ( esc ) {
         case 0: if ( c == 0x1b ) { esc = 1; return 0; }
                 break;     /* fall thru to normal char handling */
-        case 1: if ( c == '[' ) { esc = 2; return 0; }
+        case 1: if ( c == '[' || c == 'O' ) { esc = 2; return 0; }
                 esc = 0;   /* reset */
                 break;     /* fall thru to normal char handling */
         case 2: {

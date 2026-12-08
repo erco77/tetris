@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tetris — Codex Code Review</title>
+<style>
+body { font: 16px/1.55 system-ui, sans-serif; color: #222; max-width: 1050px; margin: 2em auto; padding: 0 1.2em; }
+h1,h2,h3 { line-height: 1.25; }
+h2 { border-bottom: 1px solid #bbb; padding-bottom: .3em; margin-top: 1.7em; }
+table { border-collapse: collapse; width: 100%; margin: 1em 0; }
+td,th { border: 1px solid #ccc; padding: .5em .7em; text-align: left; vertical-align: top; }
+th { background: #eee; }
+code,pre { font-family: monospace; }
+code { background: #f1f3f4; padding: .1em .25em; }
+pre { background: #f6f8fa; border: 1px solid #ddd; padding: 1em; overflow: auto; font-size: .85em; line-height: 1.4; tab-size: 8; }
+pre code { background: none; padding: 0; }
+.add { color: #116329; background: #e6ffec; }
+.del { color: #a40e26; background: #ffebe9; }
+.hunk { color: #0550ae; }
+.note { background: #f1f6fb; border-left: 4px solid #3574ab; padding: .8em 1em; }
+@media print { pre { white-space: pre-wrap; overflow-wrap: anywhere; } }
+</style>
+</head>
+<body>
+<h1>Tetris — Codex Code Review</h1>
+<p>December 8, 2026 &middot; Version 1.33 &middot; Review of <code>tetris.c</code>, all three platform implementations and both Makefiles.</p>
+<p class="note"><strong>No original source files were modified.</strong> Proposed changes were made to temporary copies, tested, and exported as a unified <code>diff -Naur</code> patch. The complete patch is embedded below.</p>
+<nav><a href="#game">Game logic</a> &middot; <a href="#platform">Platform-specific issues</a> &middot; <a href="#other">Other inconsistencies</a> &middot; <a href="#patch">Complete patch</a> &middot; <a href="#tests">Verification</a> &middot; <a href="#optional">Optional improvements</a></nav>
+<h2 id="game">1. Game logic bugs</h2>
+<table>
+<thead><tr><th>Severity</th><th>Original location</th><th>Issue</th></tr></thead>
+<tbody>
+<tr><td>High</td><td>tetris.c:417</td><td>Out-of-bounds array access when a newly spawned shape is above the playing field.</td></tr>
+<tr><td>High</td><td>tetris.c:478–485</td><td>Deleting completed rows duplicates the top row instead of clearing it.</td></tr>
+<tr><td>Medium</td><td>tetris.c:378–388</td><td>Buffered movements can cause pieces to pass through obstacles.</td></tr>
+<tr><td>Medium</td><td>tetris.c:535</td><td>Game-over condition can terminate the game prematurely.</td></tr>
+<tr><td>Medium</td><td>tetris.c:509–510</td><td>Keyboard buffer clearing discards valid commands, including quit.</td></tr>
+<tr><td>Medium</td><td>tetris.c:385</td><td>Pressing q while paused resumes the game instead of quitting.</td></tr>
+<tr><td>Low</td><td>tetris.c:417</td><td>Collision testing treats a bit flag as an exclusive value.</td></tr>
+<tr><td>Low</td><td>tetris.c:505–506</td><td>Score is incremented after the screen is redrawn.</td></tr>
+<tr><td>Low</td><td>tetris.c:386</td><td>Turning off debug mode leaves the debugging bitmap visible.</td></tr>
+</tbody></table>
+<h3>1.1 Out-of-bounds array access</h3>
+<p>In <code>CollisionCheck()</code>:</p>
+<pre>if (Gscreen[y+t][x+r]==PETRIFIEDSHAPE) {</pre>
+<p>Since <code>Gy</code> is initialized to <code>-3</code>, <code>y+t</code> can be negative. The function checks the sides and bottom boundaries but not the top. <code>DrawShape()</code> correctly handles this with <code>CLIP()</code>. This is the most important bug to fix: it causes undefined behavior during normal gameplay.</p>
+<h3>1.2 Top row duplication</h3>
+<p><code>DeleteCompletedRows()</code> copies every row down one position but never clears row zero. If the top row contains <code>..##......</code>, deleting a completed row results in:</p>
+<pre>..##......  &lt;- should be empty
+..##......</pre>
+<p>Repeated row deletions can multiply these blocks. Clear row zero after every deletion.</p>
+<h3>1.3 Pieces can pass through obstacles</h3>
+<p><code>HandleButtons()</code> accumulates all available movement events before calling <code>CollisionCheck()</code>. For example, three buffered right-arrow events produce <code>x=3</code>. Collision checking examines only the destination, not the intermediate positions. The proposed fix processes individual keystrokes and gravity movements separately.</p>
+<h3>1.4 Premature game over</h3>
+<pre>if (Gy&lt;1) Texit("YOU DIED.", 1);</pre>
+<p>This tests the origin rather than occupied cells. Some shape definitions contain empty leading rows, so a negative or zero <code>Gy</code> does not necessarily mean any occupied cells are above the playing field. The proposed fix examines the actual shape cells.</p>
+<h2 id="platform">2. Platform-specific issues</h2>
+<h3>BSD — tetris-bsd.c</h3>
+<table><thead><tr><th>Line</th><th>Issue</th></tr></thead><tbody>
+<tr><td>22–30</td><td><code>SIGINTTrap()</code> is defined but never registered.</td></tr>
+<tr><td>49</td><td>Clearing <code>ISIG</code> prevents Ctrl-C from generating SIGINT.</td></tr>
+<tr><td>24–29</td><td>The signal handler calls stdio and <code>exit()</code>, neither of which is async-signal-safe.</td></tr>
+<tr><td>35</td><td>Only stdin is checked for being a terminal, not stdout.</td></tr>
+<tr><td>74</td><td>Application-mode VT100 arrow-key sequences are not recognized.</td></tr>
+</tbody></table>
+<h3>System V — tetris-sysv.c</h3>
+<table><thead><tr><th>Line</th><th>Issue</th></tr></thead><tbody>
+<tr><td>13</td><td>Terminal restoration errors are ignored.</td></tr>
+<tr><td>30–35</td><td>All terminal initialization <code>ioctl()</code> return values are ignored.</td></tr>
+<tr><td>30–31</td><td>The terminal settings are unnecessarily retrieved twice.</td></tr>
+<tr><td>32</td><td>Assigning <code>ISIG</code> destroys unrelated local terminal flags.</td></tr>
+<tr><td>35</td><td><code>TCSETA</code> does not flush pending terminal input, unlike the BSD implementation.</td></tr>
+<tr><td>16–24</td><td>Signal handler uses non-async-signal-safe functions.</td></tr>
+<tr><td>57</td><td>Application-mode arrow-key sequences are not recognized.</td></tr>
+</tbody></table>
+<p>Both Unix implementations can use a common signal handler which sets a <code>volatile sig_atomic_t</code> flag. The main loop then performs terminal restoration safely outside the signal handler.</p>
+<h3>Windows — tetris-win32.c</h3>
+<table><thead><tr><th>Line</th><th>Issue</th></tr></thead><tbody>
+<tr><td>14</td><td>Busy-waits when no keyboard input is available, unnecessarily consuming CPU.</td></tr>
+<tr><td>15, 27</td><td>Uses <code>getch()</code> instead of Microsoft's preferred <code>_getch()</code>.</td></tr>
+<tr><td>46–47</td><td>Console initialization errors are ignored.</td></tr>
+<tr><td>47</td><td>Replaces existing console output flags rather than preserving them.</td></tr>
+<tr><td>54</td><td>Console restoration errors are ignored.</td></tr>
+</tbody></table>
+<p>The Windows sleep macro, <code>#define USLEEP(val) Sleep(val/1000)</code>, converts <code>USLEEP(500)</code> to <code>Sleep(0)</code>, which does not guarantee an actual delay. Rounding up permits the same idle delay as on Unix.</p>
+<h2 id="other">3. Other inconsistencies</h2>
+<table><thead><tr><th>Original location</th><th>Issue</th></tr></thead><tbody>
+<tr><td>tetris.c:335–346</td><td>Independent platform <code>#ifdef</code> statements should be mutually exclusive.</td></tr>
+<tr><td>tetris.c:340</td><td>Native FreeBSD, NetBSD, OpenBSD and DragonFly BSD are not explicitly selected for the BSD implementation.</td></tr>
+<tr><td>tetris.c:168,183,195</td><td>Inconsistent Wyse detection: some functions check "wy", others only "w".</td></tr>
+<tr><td>tetris.c:266</td><td><code>LocateXY(0, ...)</code> violates the documented one-based coordinate system.</td></tr>
+<tr><td>tetris.c:365</td><td><code>Texit()</code> hardcodes an ANSI escape sequence even on Wyse terminals.</td></tr>
+<tr><td>tetris.c:374</td><td>Unused <code>yforce</code> parameter generates a warning with <code>-Wextra</code>.</td></tr>
+<tr><td>tetris.c:384</td><td>Normal user-initiated termination returns a failure exit status.</td></tr>
+<tr><td>tetris.c:571</td><td>Return value from <code>fgets()</code> is ignored.</td></tr>
+<tr><td>Both Makefiles</td><td>Platform-specific source changes do not trigger recompilation.</td></tr>
+</tbody></table>
+<h2 id="patch">4. Complete proposed patch</h2>
+<p>The following is the complete 464-line <code>diff -Naur</code> patch. It is also available at <code>/tmp/tetris-review/proposed.patch</code> while the temporary directory exists.</p>
+<p>To dry-run from the repository:</p>
+<pre>patch --dry-run -p1 &lt; /tmp/tetris-review/proposed.patch</pre>
+<pre id="diff"><code>diff -Naur orig/Makefile fixed/Makefile
+--- orig/Makefile	2026-12-08 10:58:02.643742157 -0800
++++ fixed/Makefile	2026-12-08 10:58:58.158557778 -0800
+<span class="hunk">@@ -1,6 +1,6 @@</span>
+ SHELL=/bin/sh
+ 
+<span class="del">-tetris: tetris.c</span>
+<span class="add">+tetris: tetris.c tetris-bsd.c tetris-sysv.c tetris-win32.c</span>
+ 	gcc -Wall tetris.c -o tetris
+ 
+ clean: FORCE
+diff -Naur orig/Makefile.MICROSOFT fixed/Makefile.MICROSOFT
+--- orig/Makefile.MICROSOFT	2026-12-08 10:58:02.644307494 -0800
++++ fixed/Makefile.MICROSOFT	2026-12-08 10:58:58.158681017 -0800
+<span class="hunk">@@ -1,5 +1,5 @@</span>
+ tetris: tetris.exe
+<span class="del">-tetris.exe: tetris.c</span>
+<span class="add">+tetris.exe: tetris.c tetris-bsd.c tetris-sysv.c tetris-win32.c</span>
+ 	cl tetris.c
+ 
+ clean: tetris.exe
+diff -Naur orig/tetris-bsd.c fixed/tetris-bsd.c
+--- orig/tetris-bsd.c	2026-12-08 10:58:02.641831908 -0800
++++ fixed/tetris-bsd.c	2026-12-08 10:58:58.158162653 -0800
+<span class="hunk">@@ -18,21 +18,10 @@</span>
+     }
+ }
+ 
+<span class="del">-/* WHEN USER HITS ^C -- WE MUST RESET TERMINAL BACK TO NORMAL */</span>
+<span class="del">-void SIGINTTrap()</span>
+<span class="del">-{</span>
+<span class="del">-    signal(SIGINT, SIGINTTrap);</span>
+<span class="del">-    EndTerminal();</span>
+<span class="del">-    ClearScreen();</span>
+<span class="del">-    fflush(stdout);</span>
+<span class="del">-    fprintf(stderr,&quot;SIGINT: terminating\n&quot;);</span>
+<span class="del">-    exit(1);</span>
+<span class="del">-}</span>
+<span class="del">-</span>
+ /* put terminal in raw mode - see termio(7I) for modes */
+ void InitTerminal(void)
+ {
+<span class="del">-    if (!isatty(fileno(stdin))) {</span>
+<span class="add">+    if (!isatty(fileno(stdin)) || !isatty(fileno(stdout))) {</span>
+         fprintf(stderr, &quot;not on a tty\n&quot;);
+         exit(1);
+     }
+<span class="hunk">@@ -46,7 +35,8 @@</span>
+     G_tio.c_oflag &amp;= ~(OPOST);
+     G_tio.c_cflag |= (CS8);
+     */
+<span class="del">-    G_tio.c_lflag &amp;= ~(ECHO | ICANON | IEXTEN | ISIG);   /* echo off, no cooking or signals */</span>
+<span class="add">+    G_tio.c_lflag &amp;= ~(ECHO | ICANON | IEXTEN);   /* echo off, no cooking */</span>
+<span class="add">+    G_tio.c_lflag |= ISIG;                               /* keep Ctrl-C */</span>
+     G_tio.c_cc[VMIN] = 0; G_tio.c_cc[VTIME] = 0;         /* no waiting */
+     if (tcsetattr(fileno(stdin), TCSAFLUSH, &amp;G_tio) &lt; 0) {
+         fprintf(stderr, &quot;can&#x27;t set tty settings\n&quot;);
+<span class="hunk">@@ -71,7 +61,7 @@</span>
+     switch ( esc ) {
+         case 0: if ( c == 0x1b ) { esc = 1; return 0; }
+                 break;     /* fall thru to normal char handling */
+<span class="del">-        case 1: if ( c == &#x27;[&#x27; ) { esc = 2; return 0; }</span>
+<span class="add">+        case 1: if ( c == &#x27;[&#x27; || c == &#x27;O&#x27; ) { esc = 2; return 0; }</span>
+                 esc = 0;   /* reset */
+                 break;     /* fall thru to normal char handling */
+         case 2: {
+diff -Naur orig/tetris-sysv.c fixed/tetris-sysv.c
+--- orig/tetris-sysv.c	2026-12-08 10:58:02.642507440 -0800
++++ fixed/tetris-sysv.c	2026-12-08 10:58:58.158300884 -0800
+<span class="hunk">@@ -11,30 +11,32 @@</span>
+ /* RESTORE USERS&#x27;S ORIGINAL TERMINAL SETTINGS */
+ void EndTerminal(void)
+ {
+<span class="del">-    ioctl(fileno(stdin), TCSETA, &amp;G_tiosave);     /* assert old settings */</span>
+<span class="del">-}</span>
+<span class="del">-</span>
+<span class="del">-/* WHEN USER HITS ^C -- WE MUST RESET TERMINAL BACK TO NORMAL */</span>
+<span class="del">-void SIGINTTrap()</span>
+<span class="del">-{</span>
+<span class="del">-    signal(SIGINT, SIGINTTrap);</span>
+<span class="del">-    EndTerminal();</span>
+<span class="del">-    ClearScreen();</span>
+<span class="del">-    fflush(stdout);</span>
+<span class="del">-    fprintf(stderr,&quot;SIGINT: terminating\n&quot;);</span>
+<span class="del">-    exit(1);</span>
+<span class="add">+    if (ioctl(fileno(stdin), TCSETAF, &amp;G_tiosave) &lt; 0) {</span>
+<span class="add">+        perror(&quot;can&#x27;t restore tty settings&quot;);</span>
+<span class="add">+        exit(1);</span>
+<span class="add">+    }</span>
+ }
+ 
+ /* FORCE UNIX TO READ TERMINAL KEYS NON-BUFFERED/NO ECHO */
+ void InitTerminal(void)
+ {
+<span class="del">-    ioctl(fileno(stdin), TCGETA, &amp;G_tiosave);     /* save current settings */</span>
+<span class="del">-    ioctl(fileno(stdin), TCGETA, &amp;G_tio);         /* get ready to modify */</span>
+<span class="del">-    G_tio.c_lflag     = ISIG;                     /* No cooking (sigs ok) */</span>
+<span class="add">+    if (!isatty(fileno(stdin)) || !isatty(fileno(stdout))) {</span>
+<span class="add">+        fprintf(stderr, &quot;not on a tty\n&quot;);</span>
+<span class="add">+        exit(1);</span>
+<span class="add">+    }</span>
+<span class="add">+    if (ioctl(fileno(stdin), TCGETA, &amp;G_tiosave) &lt; 0) {</span>
+<span class="add">+        perror(&quot;can&#x27;t get current tty settings&quot;);</span>
+<span class="add">+        exit(1);</span>
+<span class="add">+    }</span>
+<span class="add">+    G_tio = G_tiosave;</span>
+<span class="add">+    G_tio.c_lflag &amp;= ~(ECHO | ICANON | IEXTEN);</span>
+<span class="add">+    G_tio.c_lflag |= ISIG;                     /* No cooking (sigs ok) */</span>
+     G_tio.c_cc[VMIN]  = 0;                        /* No waiting */
+     G_tio.c_cc[VTIME] = 0;                        /* No kidding */
+<span class="del">-    ioctl(fileno(stdin), TCSETA, &amp;G_tio);         /* assert new settings */</span>
+<span class="del">-    signal(SIGINT, SIGINTTrap);</span>
+<span class="add">+    if (ioctl(fileno(stdin), TCSETAF, &amp;G_tio) &lt; 0) {</span>
+<span class="add">+        perror(&quot;can&#x27;t set tty settings&quot;);</span>
+<span class="add">+        exit(1);</span>
+<span class="add">+    }</span>
+ }
+ 
+ /* READ A SINGLE KEY (under UNIX)
+<span class="hunk">@@ -54,7 +56,7 @@</span>
+     switch ( esc ) {
+         case 0: if ( c == 0x1b ) { esc = 1; return 0; }
+                 break;     /* fall thru to normal char handling */
+<span class="del">-        case 1: if ( c == &#x27;[&#x27; ) { esc = 2; return 0; }</span>
+<span class="add">+        case 1: if ( c == &#x27;[&#x27; || c == &#x27;O&#x27; ) { esc = 2; return 0; }</span>
+                 esc = 0;   /* reset */
+                 break;     /* fall thru to normal char handling */
+         case 2: {
+diff -Naur orig/tetris-win32.c fixed/tetris-win32.c
+--- orig/tetris-win32.c	2026-12-08 10:58:02.643102630 -0800
++++ fixed/tetris-win32.c	2026-12-08 10:59:27.835346732 -0800
+<span class="hunk">@@ -11,8 +11,8 @@</span>
+  */
+ int ReadKey(void)
+ {
+<span class="del">-    if ( !_kbhit() ) return 0;</span>
+<span class="del">-    switch(getch()) {</span>
+<span class="add">+    if ( !_kbhit() ) { USLEEP(500); return 0; }</span>
+<span class="add">+    switch(_getch()) {</span>
+         case  &#x27;q&#x27;:
+         case 0x1b: return(QUIT);
+         case  &#x27;j&#x27;: return(DOWN);
+<span class="hunk">@@ -24,7 +24,7 @@</span>
+         case  &#x27;r&#x27;: return(REDRAW);
+         case 0:     /* old DOS: extended key */
+         case 224:   /* Win10: extended key (up/dn/lt/rt) */
+<span class="del">-            switch(getch()) {</span>
+<span class="add">+            switch(_getch()) {</span>
+                 case 0x48: return(ROTATE);
+                 case 0x50: return(DOWN);
+                 case 0x4b: return(LEFT);
+<span class="hunk">@@ -41,17 +41,28 @@</span>
+ {
+     DWORD cmode = ENABLE_VIRTUAL_TERMINAL_PROCESSING    /* vt100 */
+                 | ENABLE_PROCESSED_OUTPUT;              /* crlf, backspace, etc */
+<span class="add">+    DWORD input_mode;</span>
+     HANDLE hStdout;
+     hStdout = GetStdHandle(STD_OUTPUT_HANDLE);
+<span class="del">-    GetConsoleMode(hStdout, &amp;old_cmode);                /* save old modes for exit */</span>
+<span class="del">-    SetConsoleMode(hStdout, cmode);                     /* assert new mode */</span>
+<span class="add">+    if (!GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &amp;input_mode)) {</span>
+<span class="add">+        fprintf(stderr, &quot;not on a console\n&quot;);</span>
+<span class="add">+        exit(1);</span>
+<span class="add">+    }</span>
+<span class="add">+    if (!GetConsoleMode(hStdout, &amp;old_cmode) ||</span>
+<span class="add">+        !SetConsoleMode(hStdout, old_cmode | cmode)) {</span>
+<span class="add">+        fprintf(stderr, &quot;can&#x27;t enable VT terminal mode\n&quot;);</span>
+<span class="add">+        exit(1);</span>
+<span class="add">+    }</span>
+ }
+ 
+ void EndTerminal(void)
+ {
+     HANDLE hStdout;
+     hStdout = GetStdHandle(STD_OUTPUT_HANDLE);
+<span class="del">-    SetConsoleMode(hStdout, old_cmode);</span>
+<span class="add">+    if (!SetConsoleMode(hStdout, old_cmode)) {</span>
+<span class="add">+        fprintf(stderr, &quot;can&#x27;t restore console mode\n&quot;);</span>
+<span class="add">+        exit(1);</span>
+<span class="add">+    }</span>
+ }
+ 
+ 
+diff -Naur orig/tetris.c fixed/tetris.c
+--- orig/tetris.c	2026-12-08 10:58:02.641180336 -0800
++++ fixed/tetris.c	2026-12-08 10:59:27.835589025 -0800
+<span class="hunk">@@ -27,7 +27,7 @@</span>
+  *         2) MacOS (make tetris)
+  *         3) Microsoft Windows 10 + Visual Studio command line: (make.bat tetris)
+  *
+<span class="del">- *     NOTE: OSX uses BSD style termio; would need mods for that.</span>
+<span class="add">+ *     NOTE: macOS and BSD use the POSIX termios interface.</span>
+  *
+  ***********************************************************************/
+ 
+<span class="hunk">@@ -35,7 +35,7 @@</span>
+ #ifdef _WIN32
+     #include &lt;windows.h&gt;                /* Sleep(msec) */
+     #include &lt;conio.h&gt;                  /* _kbhit() */
+<span class="del">-    #define USLEEP(val) Sleep(val/1000) /* microsecs -&gt; millisec */</span>
+<span class="add">+    #define USLEEP(val) Sleep(((val)+999)/1000) /* microsecs -&gt; millisec */</span>
+ #else
+     #include &lt;unistd.h&gt;                 /* usleep() */
+     #define USLEEP(val) usleep(val)     /* microsecs */
+<span class="hunk">@@ -153,7 +153,7 @@</span>
+ 
+ /* GLOBAL VARIABLES */
+ int Gnextshape,                         /* the next shape coming */
+<span class="del">-    Gshape,                             /* current shape (0 if none selected) */</span>
+<span class="add">+    Gshape,                             /* current shape (0 through MAXSHAPES-1) */</span>
+     Gx,Gy,Grotate,                      /* current shape&#x27;s orientation */
+     Grows=0,                            /* completed rows (score) */
+     Glastrows=0,                        /* (last displayed score) */
+<span class="hunk">@@ -161,11 +161,26 @@</span>
+ 
+ char Gscreen[GAMEHEIGHT][GAMEWIDTH];    /* game screen&#x27;s memory space */
+ 
+<span class="add">+/* Use the same terminal type test for all display operations. */</span>
+<span class="add">+static int IsWyse(void)</span>
+<span class="add">+{</span>
+<span class="add">+    return Gterm &amp;&amp; Gterm[0]==&#x27;w&#x27; &amp;&amp; Gterm[1]==&#x27;y&#x27;;</span>
+<span class="add">+}</span>
+<span class="add">+</span>
+<span class="add">+/* SIGNAL HANDLER: defer terminal cleanup to the main loop. */</span>
+<span class="add">+static volatile sig_atomic_t Ginterrupted;</span>
+<span class="add">+</span>
+<span class="add">+static void InterruptTrap(int sig)</span>
+<span class="add">+{</span>
+<span class="add">+    (void)sig;</span>
+<span class="add">+    Ginterrupted = 1;</span>
+<span class="add">+}</span>
+<span class="add">+</span>
+ /* CLEAR THE TERMINAL SCREEN */
+ void ClearScreen(void)
+ {
+     if (Gterm) {
+<span class="del">-        if (Gterm[0]==&#x27;w&#x27; &amp;&amp; Gterm[1]==&#x27;y&#x27;) {   /* WYSE TERMINALS */</span>
+<span class="add">+        if (IsWyse()) {   /* WYSE TERMINALS */</span>
+             printf(&quot;%c%c%c\r&quot;,0x1b,0x28,0x1a);  /* CLEAR */
+             printf(&quot;%c&quot;,0x1e);                  /* HOME */
+             /* printf(&quot;%c%c%c%c&quot;,0x1b,0x3d,0x20,0x20); */
+<span class="hunk">@@ -180,7 +195,7 @@</span>
+ /* LOCATE THE CURSOR ON THE TERMINAL SCREEN */
+ void LocateXY(int x, int y)      /* x: 1-80, y:1-24 */
+ {
+<span class="del">-    if (Gterm &amp;&amp; Gterm[0]==&#x27;w&#x27;) {               /* WYSE TERMINALS */</span>
+<span class="add">+    if (IsWyse()) {               /* WYSE TERMINALS */</span>
+         printf(&quot;%c%c%c%c&quot;,0x1b, 0x3d, 0x20+y-1, 0x20+x-1);
+     } else {
+         printf(&quot;\33[%d;%dH&quot;,y,x);               /* VT100/IBMPC/etc */
+<span class="hunk">@@ -192,7 +207,7 @@</span>
+  */
+ void DrawPixel(int on)
+ {
+<span class="del">-    if (on) printf(&quot;%s&quot;,(Gterm &amp;&amp; Gterm[0]==&#x27;w&#x27;) ? WYSHAPECOLOR : VTSHAPECOLOR);</span>
+<span class="add">+    if (on) printf(&quot;%s&quot;,IsWyse() ? WYSHAPECOLOR : VTSHAPECOLOR);</span>
+     else    printf(&quot;%s&quot;,NOSHAPECOLOR);
+ }
+ 
+<span class="hunk">@@ -263,7 +278,7 @@</span>
+     /* DRAW TEST SCREEN (DEBUGGING) */
+     if (Gtest) {
+         for (y=0; y&lt;GAMEHEIGHT; y++) {
+<span class="del">-            LocateXY(0,y+TOPOFFSET);</span>
+<span class="add">+            LocateXY(1,y+TOPOFFSET);</span>
+             for (x=0; x&lt;GAMEWIDTH; x++)
+                 printf(&quot;%d&quot;,Gscreen[y][x]);
+         }
+<span class="hunk">@@ -335,14 +350,13 @@</span>
+ // PLATFORM SPECIFIC INCLUDES
+ #ifdef _WIN32
+ #include &quot;tetris-win32.c&quot;
+<span class="del">-#endif</span>
+<span class="del">-</span>
+<span class="del">-#ifdef __APPLE__</span>
+<span class="add">+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || \</span>
+<span class="add">+      defined(__OpenBSD__) || defined(__DragonFly__)</span>
+ #include &quot;tetris-bsd.c&quot;
+<span class="del">-#endif</span>
+<span class="del">-</span>
+<span class="del">-#if defined(__linux__) || defined(__unix__)</span>
+<span class="add">+#elif defined(__linux__) || defined(__unix__)</span>
+ #include &quot;tetris-sysv.c&quot;
+<span class="add">+#else</span>
+<span class="add">+#error Unsupported terminal platform</span>
+ #endif
+ 
+ time_t lasttime=0;
+<span class="hunk">@@ -359,10 +373,10 @@</span>
+ }
+ 
+ /* EXIT PROGRAM WITH SCORE SHOWN */
+<span class="del">-void Texit(char *msg, int v)</span>
+<span class="add">+void Texit(const char *msg, int v)</span>
+ {
+     //ClearScreen();
+<span class="del">-    printf(&quot;\033[24H\r&quot;);</span>
+<span class="add">+    LocateXY(1,24);</span>
+     if ( msg ) printf(&quot;%s\n&quot;, msg);
+     printf(&quot;Total rows: %d\n&quot;,Grows);
+     fflush(stdout);
+<span class="hunk">@@ -371,23 +385,29 @@</span>
+ }
+ 
+ /* HANDLE READING BUTTON EVENTS AND UPDATING POSITION VARIS */
+<span class="del">-int HandleButtons(int *x, int *y, int *rotate, int *yforce)</span>
+<span class="add">+void HandleButtons(int *x, int *y, int *rotate)</span>
+ {
+<span class="del">-    int c, events=0;</span>
+<span class="del">-    /* READ ALL BUFFERED KEYSTROKES */</span>
+<span class="del">-    while ((c=ReadKey())) {</span>
+<span class="add">+    int c;</span>
+<span class="add">+    /* Apply one key per iteration so movement cannot skip obstacles. */</span>
+<span class="add">+    if ((c=ReadKey())) {</span>
+         switch(c) {
+<span class="del">-            case   LEFT: *x      -= 1; ++events; break;</span>
+<span class="del">-            case  RIGHT: *x      += 1; ++events; break;</span>
+<span class="del">-            case   DOWN: *y      += 1; ++events; break;</span>
+<span class="del">-            case ROTATE: *rotate += 1; ++events; break;</span>
+<span class="del">-            case   QUIT: Texit(&quot;Quit&quot;, 1);       break;</span>
+<span class="del">-            case  PAUSE: while (!ReadKey()) { }  break;</span>
+<span class="del">-            case   TEST: Gtest ^= 1;             break;  /* testing mode */</span>
+<span class="add">+            case   LEFT: *x      -= 1; break;</span>
+<span class="add">+            case  RIGHT: *x      += 1; break;</span>
+<span class="add">+            case   DOWN: *y      += 1; break;</span>
+<span class="add">+            case ROTATE: *rotate += 1; break;</span>
+<span class="add">+            case   QUIT: Texit(&quot;Quit&quot;, 0);       break;</span>
+<span class="add">+            case  PAUSE:</span>
+<span class="add">+                do {</span>
+<span class="add">+                    if (Ginterrupted) Texit(&quot;Interrupted&quot;, 1);</span>
+<span class="add">+                    c = ReadKey();</span>
+<span class="add">+                } while (!c);</span>
+<span class="add">+                if (c == QUIT) Texit(&quot;Quit&quot;, 0);</span>
+<span class="add">+                lasttime = time(NULL);</span>
+<span class="add">+                break;</span>
+<span class="add">+            case   TEST: Gtest ^= 1; Redraw(ALL); break;  /* testing mode */</span>
+             case REDRAW: Redraw(ALL);            break;
+         }
+     }
+<span class="del">-    return(events);</span>
+ }
+ 
+ #define SIDES(x,y) ((x)&lt;0||(x)&gt;=GAMEWIDTH)
+<span class="hunk">@@ -413,8 +433,8 @@</span>
+                 }
+                 if (SIDES(x+r,y+t)) {  /* hit edge, but continue looking for */
+                     err = 1;           /* petrified shape or bottom */
+<span class="del">-                } else {</span>
+<span class="del">-                    if (Gscreen[y+t][x+r]==PETRIFIEDSHAPE) {</span>
+<span class="add">+                } else if (!TOP(x+r,y+t)) {</span>
+<span class="add">+                    if (Gscreen[y+t][x+r]&amp;PETRIFIEDSHAPE) {</span>
+                         return(2);     /* hit petrified shape */
+                     }
+                 }
+<span class="hunk">@@ -465,7 +485,7 @@</span>
+ void FlashCompletedRows(int *rows, int trows)
+ {
+     int x,t,r;
+<span class="del">-    for (t=1; t&lt;3; t++) {   /* off-on-off */</span>
+<span class="add">+    for (t=1; t&lt;3; t++) {   /* off-on */</span>
+         for (r=0; r&lt;trows; r++)
+             for (x=0; x&lt;GAMEWIDTH; x++)
+                 Gscreen[rows[r]][x] = (t&amp;1) ? OLDSHAPE : NEWSHAPE;
+<span class="hunk">@@ -478,10 +498,13 @@</span>
+ void DeleteCompletedRows(int *rows, int trows)
+ {
+     int x,y,t;
+<span class="del">-    for (t=0; t&lt;trows; t++)</span>
+<span class="add">+    for (t=0; t&lt;trows; t++) {</span>
+         for(y=rows[t]; y&gt;0; y--)
+             for (x=0; x&lt;GAMEWIDTH; x++)
+                 Gscreen[y][x] = Gscreen[y-1][x];    /* line above */
+<span class="add">+        for (x=0; x&lt;GAMEWIDTH; x++)</span>
+<span class="add">+            Gscreen[0][x] = NOSHAPE;</span>
+<span class="add">+    }</span>
+ }
+ 
+ /* FIND COMPLETED ROWS, AND DELETE ACCORDINGLY */
+<span class="hunk">@@ -502,12 +525,9 @@</span>
+     if (trows) {
+         FlashCompletedRows(rows, trows);    /* briefly flashes completed rows on+off */
+         DeleteCompletedRows(rows, trows);   /* removes completed rows */
+<span class="del">-        Redraw(GSCREEN);</span>
+         Grows += trows;
+<span class="add">+        Redraw(GSCREEN);</span>
+     }
+<span class="del">-</span>
+<span class="del">-    /* CLEAR THE KEYBOARD BUFFER */</span>
+<span class="del">-    while (ReadKey()) { }</span>
+ }
+ 
+ /* HANDLE SHAPE DRAWING/COLLISIONS/CLIPPING */
+<span class="hunk">@@ -532,7 +552,14 @@</span>
+                 if (ABS(*x)!=0)      { *x      -= ZSGN(*x);      continue; }
+                 if (ABS(*y)!=0)      { *y      -= ZSGN(*y);      continue; }
+ 
+<span class="del">-                if (Gy&lt;1) Texit(&quot;YOU DIED.&quot;, 1);</span>
+<span class="add">+                /* Game over only if the locked piece extends above the board. */</span>
+<span class="add">+                {</span>
+<span class="add">+                    int t, r;</span>
+<span class="add">+                    for (t=0; t&lt;SHAPEMAX &amp;&amp; Gy+t&lt;0; t++)</span>
+<span class="add">+                        for (r=0; r&lt;SHAPEMAX; r++)</span>
+<span class="add">+                            if (Gshapes[Gshape][t][Grotate][r]==&#x27;#&#x27;)</span>
+<span class="add">+                                Texit(&quot;YOU DIED.&quot;, 0);</span>
+<span class="add">+                }</span>
+ 
+                 /* Draw shape in old position and petrify accordingly */
+                 DrawShape(Gx, Gy, (Grotate % 4));
+<span class="hunk">@@ -546,13 +573,13 @@</span>
+     /* APPLY THE REVISED MOVEMENTS TO THE MOVING SHAPE */
+     Gx      += *x;
+     Gy      += (*y + *yforce);
+<span class="del">-    Grotate += *rotate;</span>
+<span class="add">+    Grotate = (Grotate + *rotate) % 4;</span>
+     DrawShape(Gx, Gy, (Grotate % 4));
+ }
+ 
+<span class="del">-int main()</span>
+<span class="add">+int main(void)</span>
+ {
+<span class="del">-    char s[5];</span>
+<span class="add">+    int c;</span>
+     int x,y,rotate,yforce;
+ 
+     fprintf(stderr,
+<span class="hunk">@@ -568,19 +595,32 @@</span>
+         &quot;    &#x27;p&#x27; to pause game, &#x27;q&#x27; to quit.\n&quot;
+         &quot;\n\n&quot;
+         &quot;Hit Enter to start: &quot;, VERSION);
+<span class="del">-    fgets(s, sizeof(s), stdin);</span>
+<span class="del">-</span>
+<span class="add">+    do {</span>
+<span class="add">+        c = getchar();</span>
+<span class="add">+    } while (c != &#x27;\n&#x27; &amp;&amp; c != EOF);</span>
+<span class="add">+    if (c == EOF) return 1;</span>
+<span class="add">+</span>
+<span class="add">+    signal(SIGINT, InterruptTrap);</span>
+<span class="add">+    signal(SIGTERM, InterruptTrap);</span>
+<span class="add">+#ifndef _WIN32</span>
+<span class="add">+    signal(SIGQUIT, InterruptTrap);</span>
+<span class="add">+#endif</span>
+     InitTerminal();                     /* init termios */
+     Gterm = getenv(&quot;TERM&quot;);
+ 
+     Clear();
+     while (1) {
+         x = y = rotate = yforce = 0;
+<span class="del">-        HandleTimer(&amp;yforce);           /* forces piece downward by clock time */</span>
+<span class="del">-        HandleButtons(&amp;x, &amp;y, &amp;rotate, &amp;yforce);</span>
+<span class="del">-        if ( x || y || rotate || yforce) {</span>
+<span class="add">+        if (Ginterrupted) Texit(&quot;Interrupted&quot;, 1);</span>
+<span class="add">+        HandleButtons(&amp;x, &amp;y, &amp;rotate);</span>
+<span class="add">+        if (x || y || rotate) {</span>
+<span class="add">+            HandleShape(&amp;x, &amp;y, &amp;rotate, &amp;yforce);</span>
+<span class="add">+            Redraw(CHANGED);</span>
+<span class="add">+        }</span>
+<span class="add">+        x = y = rotate = 0;</span>
+<span class="add">+        if (HandleTimer(&amp;yforce)) {</span>
+             HandleShape(&amp;x, &amp;y, &amp;rotate, &amp;yforce);
+<span class="del">-            Redraw(CHANGED);            /* redraw only if something changed */</span>
+<span class="add">+            Redraw(CHANGED);</span>
+         }
+     }
+     Texit(&quot;WHILE LOOP&quot;, 1);
+</code></pre>
+<h2 id="tests">5. Verification performed</h2>
+<table><thead><tr><th>Test</th><th>Result</th></tr></thead><tbody>
+<tr><td>Linux/System V compilation with <code>-Wall -Wextra -Wpedantic</code></td><td>PASS</td></tr>
+<tr><td>BSD termios implementation compilation under Linux</td><td>PASS</td></tr>
+<tr><td>Collision tests across all seven shapes and four rotations, using bounds and undefined-behavior sanitizers</td><td>PASS</td></tr>
+<tr><td>Multiple-row deletion regression test</td><td>PASS</td></tr>
+<tr><td>Petrified-cell bitmask collision test</td><td>PASS</td></tr>
+<tr><td>System V pseudoterminal: normal quit restores terminal settings</td><td>PASS</td></tr>
+<tr><td>System V pseudoterminal: Ctrl-C restores terminal settings</td><td>PASS</td></tr>
+<tr><td>BSD pseudoterminal: normal quit restores terminal settings</td><td>PASS</td></tr>
+<tr><td>BSD pseudoterminal: Ctrl-C restores terminal settings</td><td>PASS</td></tr>
+<tr><td>Native Windows compilation and execution</td><td>Not tested</td></tr>
+<tr><td>Native macOS/BSD compilation and execution</td><td>Not tested</td></tr>
+</tbody></table>
+<h2 id="optional">6. Optional improvements</h2>
+<p>These considerations are deliberately outside the patch:</p>
+<ul>
+<li><strong>Use termios on modern Linux as well as BSD.</strong> The <code>&lt;termio.h&gt;</code> interface is largely historical, although retaining it may be useful for older System V machines.</li>
+<li><strong>Consolidate the Unix ReadKey() implementations.</strong> They are effectively identical.</li>
+<li><strong>Use a monotonic timer.</strong> The current <code>time()</code> implementation depends on system-clock adjustments and whole-second boundaries.</li>
+<li><strong>Handle Unix job-control signals.</strong> Suspending the game with Ctrl-Z can leave the shell in noncanonical terminal mode.</li>
+<li><strong>Improve the escape-sequence parser.</strong> Incomplete sequences and modifier-enhanced arrow-key sequences are not handled robustly.</li>
+<li><strong>Check terminal dimensions.</strong> Drawing assumes a sufficiently large terminal with conventional tab stops.</li>
+</ul>
+<p class="note"><strong>Recommended priorities:</strong> the array-bounds bug, row deletion bug, terminal restoration handling, and Makefile dependencies. These are the clearest correctness issues, independent of gameplay preferences.</p>
+</body></html>

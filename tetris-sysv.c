@@ -11,30 +11,32 @@ static struct termio G_tio,                       /* game settings */
 /* RESTORE USERS'S ORIGINAL TERMINAL SETTINGS */
 void EndTerminal(void)
 {
-    ioctl(fileno(stdin), TCSETA, &G_tiosave);     /* assert old settings */
-}
-
-/* WHEN USER HITS ^C -- WE MUST RESET TERMINAL BACK TO NORMAL */
-void SIGINTTrap()
-{
-    signal(SIGINT, SIGINTTrap);
-    EndTerminal();
-    ClearScreen();
-    fflush(stdout);
-    fprintf(stderr,"SIGINT: terminating\n");
-    exit(1);
+    if (ioctl(fileno(stdin), TCSETAF, &G_tiosave) < 0) {
+        perror("can't restore tty settings");
+        exit(1);
+    }
 }
 
 /* FORCE UNIX TO READ TERMINAL KEYS NON-BUFFERED/NO ECHO */
 void InitTerminal(void)
 {
-    ioctl(fileno(stdin), TCGETA, &G_tiosave);     /* save current settings */
-    ioctl(fileno(stdin), TCGETA, &G_tio);         /* get ready to modify */
-    G_tio.c_lflag     = ISIG;                     /* No cooking (sigs ok) */
+    if (!isatty(fileno(stdin)) || !isatty(fileno(stdout))) {
+        fprintf(stderr, "not on a tty\n");
+        exit(1);
+    }
+    if (ioctl(fileno(stdin), TCGETA, &G_tiosave) < 0) {
+        perror("can't get current tty settings");
+        exit(1);
+    }
+    G_tio = G_tiosave;
+    G_tio.c_lflag &= ~(ECHO | ICANON | IEXTEN);
+    G_tio.c_lflag |= ISIG;                     /* No cooking (sigs ok) */
     G_tio.c_cc[VMIN]  = 0;                        /* No waiting */
     G_tio.c_cc[VTIME] = 0;                        /* No kidding */
-    ioctl(fileno(stdin), TCSETA, &G_tio);         /* assert new settings */
-    signal(SIGINT, SIGINTTrap);
+    if (ioctl(fileno(stdin), TCSETAF, &G_tio) < 0) {
+        perror("can't set tty settings");
+        exit(1);
+    }
 }
 
 /* READ A SINGLE KEY (under UNIX)
@@ -54,7 +56,7 @@ int ReadKey(void)
     switch ( esc ) {
         case 0: if ( c == 0x1b ) { esc = 1; return 0; }
                 break;     /* fall thru to normal char handling */
-        case 1: if ( c == '[' ) { esc = 2; return 0; }
+        case 1: if ( c == '[' || c == 'O' ) { esc = 2; return 0; }
                 esc = 0;   /* reset */
                 break;     /* fall thru to normal char handling */
         case 2: {

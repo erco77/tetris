@@ -1,5 +1,5 @@
 tetris: tetris.exe
-tetris.exe: tetris.c
+tetris.exe: tetris.c tetris-bsd.c tetris-sysv.c tetris-win32.c
 	cl tetris.c
 
 clean: tetris.exe

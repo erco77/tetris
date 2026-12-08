@@ -27,7 +27,7 @@
  *         2) MacOS (make tetris)
  *         3) Microsoft Windows 10 + Visual Studio command line: (make.bat tetris)
  *
- *     NOTE: OSX uses BSD style termio; would need mods for that.
+ *     NOTE: macOS and BSD use the POSIX termios interface.
  *
  ***********************************************************************/
 
@@ -35,7 +35,7 @@
 #ifdef _WIN32
     #include <windows.h>                /* Sleep(msec) */
     #include <conio.h>                  /* _kbhit() */
-    #define USLEEP(val) Sleep(val/1000) /* microsecs -> millisec */
+    #define USLEEP(val) Sleep(((val)+999)/1000) /* microsecs -> millisec */
 #else
     #include <unistd.h>                 /* usleep() */
     #define USLEEP(val) usleep(val)     /* microsecs */
@@ -153,7 +153,7 @@ char *Gshapes[MAXSHAPES+1][4][4] = {    /* shape icons */
 
 /* GLOBAL VARIABLES */
 int Gnextshape,                         /* the next shape coming */
-    Gshape,                             /* current shape (0 if none selected) */
+    Gshape,                             /* current shape (0 through MAXSHAPES-1) */
     Gx,Gy,Grotate,                      /* current shape's orientation */
     Grows=0,                            /* completed rows (score) */
     Glastrows=0,                        /* (last displayed score) */
@@ -161,11 +161,26 @@ int Gnextshape,                         /* the next shape coming */
 
 char Gscreen[GAMEHEIGHT][GAMEWIDTH];    /* game screen's memory space */
 
+/* Use the same terminal type test for all display operations. */
+static int IsWyse(void)
+{
+    return Gterm && Gterm[0]=='w' && Gterm[1]=='y';
+}
+
+/* SIGNAL HANDLER: defer terminal cleanup to the main loop. */
+static volatile sig_atomic_t Ginterrupted;
+
+static void InterruptTrap(int sig)
+{
+    (void)sig;
+    Ginterrupted = 1;
+}
+
 /* CLEAR THE TERMINAL SCREEN */
 void ClearScreen(void)
 {
     if (Gterm) {
-        if (Gterm[0]=='w' && Gterm[1]=='y') {   /* WYSE TERMINALS */
+        if (IsWyse()) {   /* WYSE TERMINALS */
             printf("%c%c%c\r",0x1b,0x28,0x1a);  /* CLEAR */
             printf("%c",0x1e);                  /* HOME */
             /* printf("%c%c%c%c",0x1b,0x3d,0x20,0x20); */
@@ -180,7 +195,7 @@ void ClearScreen(void)
 /* LOCATE THE CURSOR ON THE TERMINAL SCREEN */
 void LocateXY(int x, int y)      /* x: 1-80, y:1-24 */
 {
-    if (Gterm && Gterm[0]=='w') {               /* WYSE TERMINALS */
+    if (IsWyse()) {               /* WYSE TERMINALS */
         printf("%c%c%c%c",0x1b, 0x3d, 0x20+y-1, 0x20+x-1);
     } else {
         printf("\33[%d;%dH",y,x);               /* VT100/IBMPC/etc */
@@ -192,7 +207,7 @@ void LocateXY(int x, int y)      /* x: 1-80, y:1-24 */
  */
 void DrawPixel(int on)
 {
-    if (on) printf("%s",(Gterm && Gterm[0]=='w') ? WYSHAPECOLOR : VTSHAPECOLOR);
+    if (on) printf("%s",IsWyse() ? WYSHAPECOLOR : VTSHAPECOLOR);
     else    printf("%s",NOSHAPECOLOR);
 }
 
@@ -263,7 +278,7 @@ void Redraw(int all)
     /* DRAW TEST SCREEN (DEBUGGING) */
     if (Gtest) {
         for (y=0; y<GAMEHEIGHT; y++) {
-            LocateXY(0,y+TOPOFFSET);
+            LocateXY(1,y+TOPOFFSET);
             for (x=0; x<GAMEWIDTH; x++)
                 printf("%d",Gscreen[y][x]);
         }
@@ -335,14 +350,13 @@ void Clear(void)
 // PLATFORM SPECIFIC INCLUDES
 #ifdef _WIN32
 #include "tetris-win32.c"
-#endif
-
-#ifdef __APPLE__
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || \
+      defined(__OpenBSD__) || defined(__DragonFly__)
 #include "tetris-bsd.c"
-#endif
-
-#if defined(__linux__) || defined(__unix__)
+#elif defined(__linux__) || defined(__unix__)
 #include "tetris-sysv.c"
+#else
+#error Unsupported terminal platform
 #endif
 
 time_t lasttime=0;
@@ -359,10 +373,10 @@ int HandleTimer(int *yforce)
 }
 
 /* EXIT PROGRAM WITH SCORE SHOWN */
-void Texit(char *msg, int v)
+void Texit(const char *msg, int v)
 {
     //ClearScreen();
-    printf("\033[24H\r");
+    LocateXY(1,24);
     if ( msg ) printf("%s\n", msg);
     printf("Total rows: %d\n",Grows);
     fflush(stdout);
@@ -371,23 +385,29 @@ void Texit(char *msg, int v)
 }
 
 /* HANDLE READING BUTTON EVENTS AND UPDATING POSITION VARIS */
-int HandleButtons(int *x, int *y, int *rotate, int *yforce)
+void HandleButtons(int *x, int *y, int *rotate)
 {
-    int c, events=0;
-    /* READ ALL BUFFERED KEYSTROKES */
-    while ((c=ReadKey())) {
+    int c;
+    /* Apply one key per iteration so movement cannot skip obstacles. */
+    if ((c=ReadKey())) {
         switch(c) {
-            case   LEFT: *x      -= 1; ++events; break;
-            case  RIGHT: *x      += 1; ++events; break;
-            case   DOWN: *y      += 1; ++events; break;
-            case ROTATE: *rotate += 1; ++events; break;
-            case   QUIT: Texit("Quit", 1);       break;
-            case  PAUSE: while (!ReadKey()) { }  break;
-            case   TEST: Gtest ^= 1;             break;  /* testing mode */
+            case   LEFT: *x      -= 1; break;
+            case  RIGHT: *x      += 1; break;
+            case   DOWN: *y      += 1; break;
+            case ROTATE: *rotate += 1; break;
+            case   QUIT: Texit("Quit", 0);       break;
+            case  PAUSE:
+                do {
+                    if (Ginterrupted) Texit("Interrupted", 1);
+                    c = ReadKey();
+                } while (!c);
+                if (c == QUIT) Texit("Quit", 0);
+                lasttime = time(NULL);
+                break;
+            case   TEST: Gtest ^= 1; Redraw(ALL); break;  /* testing mode */
             case REDRAW: Redraw(ALL);            break;
         }
     }
-    return(events);
 }
 
 #define SIDES(x,y) ((x)<0||(x)>=GAMEWIDTH)
@@ -413,8 +433,8 @@ int CollisionCheck(int x, int y, int rotate)
                 }
                 if (SIDES(x+r,y+t)) {  /* hit edge, but continue looking for */
                     err = 1;           /* petrified shape or bottom */
-                } else {
-                    if (Gscreen[y+t][x+r]==PETRIFIEDSHAPE) {
+                } else if (!TOP(x+r,y+t)) {
+                    if (Gscreen[y+t][x+r]&PETRIFIEDSHAPE) {
                         return(2);     /* hit petrified shape */
                     }
                 }
@@ -465,7 +485,7 @@ void PetrifyScreen(void)
 void FlashCompletedRows(int *rows, int trows)
 {
     int x,t,r;
-    for (t=1; t<3; t++) {   /* off-on-off */
+    for (t=1; t<3; t++) {   /* off-on */
         for (r=0; r<trows; r++)
             for (x=0; x<GAMEWIDTH; x++)
                 Gscreen[rows[r]][x] = (t&1) ? OLDSHAPE : NEWSHAPE;
@@ -478,10 +498,13 @@ void FlashCompletedRows(int *rows, int trows)
 void DeleteCompletedRows(int *rows, int trows)
 {
     int x,y,t;
-    for (t=0; t<trows; t++)
+    for (t=0; t<trows; t++) {
         for(y=rows[t]; y>0; y--)
             for (x=0; x<GAMEWIDTH; x++)
                 Gscreen[y][x] = Gscreen[y-1][x];    /* line above */
+        for (x=0; x<GAMEWIDTH; x++)
+            Gscreen[0][x] = NOSHAPE;
+    }
 }
 
 /* FIND COMPLETED ROWS, AND DELETE ACCORDINGLY */
@@ -502,12 +525,9 @@ void HandleCompletedRows(void)
     if (trows) {
         FlashCompletedRows(rows, trows);    /* briefly flashes completed rows on+off */
         DeleteCompletedRows(rows, trows);   /* removes completed rows */
-        Redraw(GSCREEN);
         Grows += trows;
+        Redraw(GSCREEN);
     }
-
-    /* CLEAR THE KEYBOARD BUFFER */
-    while (ReadKey()) { }
 }
 
 /* HANDLE SHAPE DRAWING/COLLISIONS/CLIPPING */
@@ -532,7 +552,14 @@ void HandleShape(int *x, int *y, int *rotate, int *yforce)
                 if (ABS(*x)!=0)      { *x      -= ZSGN(*x);      continue; }
                 if (ABS(*y)!=0)      { *y      -= ZSGN(*y);      continue; }
 
-                if (Gy<1) Texit("YOU DIED.", 1);
+                /* Game over only if the locked piece extends above the board. */
+                {
+                    int t, r;
+                    for (t=0; t<SHAPEMAX && Gy+t<0; t++)
+                        for (r=0; r<SHAPEMAX; r++)
+                            if (Gshapes[Gshape][t][Grotate][r]=='#')
+                                Texit("YOU DIED.", 0);
+                }
 
                 /* Draw shape in old position and petrify accordingly */
                 DrawShape(Gx, Gy, (Grotate % 4));
@@ -546,13 +573,13 @@ void HandleShape(int *x, int *y, int *rotate, int *yforce)
     /* APPLY THE REVISED MOVEMENTS TO THE MOVING SHAPE */
     Gx      += *x;
     Gy      += (*y + *yforce);
-    Grotate += *rotate;
+    Grotate = (Grotate + *rotate) % 4;
     DrawShape(Gx, Gy, (Grotate % 4));
 }
 
-int main()
+int main(void)
 {
-    char s[5];
+    int c;
     int x,y,rotate,yforce;
 
     fprintf(stderr,
@@ -568,19 +595,32 @@ int main()
         "    'p' to pause game, 'q' to quit.\n"
         "\n\n"
         "Hit Enter to start: ", VERSION);
-    fgets(s, sizeof(s), stdin);
+    do {
+        c = getchar();
+    } while (c != '\n' && c != EOF);
+    if (c == EOF) return 1;
 
+    signal(SIGINT, InterruptTrap);
+    signal(SIGTERM, InterruptTrap);
+#ifndef _WIN32
+    signal(SIGQUIT, InterruptTrap);
+#endif
     InitTerminal();                     /* init termios */
     Gterm = getenv("TERM");
 
     Clear();
     while (1) {
         x = y = rotate = yforce = 0;
-        HandleTimer(&yforce);           /* forces piece downward by clock time */
-        HandleButtons(&x, &y, &rotate, &yforce);
-        if ( x || y || rotate || yforce) {
+        if (Ginterrupted) Texit("Interrupted", 1);
+        HandleButtons(&x, &y, &rotate);
+        if (x || y || rotate) {
             HandleShape(&x, &y, &rotate, &yforce);
-            Redraw(CHANGED);            /* redraw only if something changed */
+            Redraw(CHANGED);
+        }
+        x = y = rotate = 0;
+        if (HandleTimer(&yforce)) {
+            HandleShape(&x, &y, &rotate, &yforce);
+            Redraw(CHANGED);
         }
     }
     Texit("WHILE LOOP", 1);

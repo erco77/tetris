@@ -1,6 +1,6 @@
 SHELL=/bin/sh
 
-tetris: tetris.c
+tetris: tetris.c tetris-bsd.c tetris-sysv.c tetris-win32.c
 	gcc -Wall tetris.c -o tetris
 
 clean: FORCE
