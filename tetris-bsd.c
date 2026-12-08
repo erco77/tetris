@@ -1,6 +1,7 @@
 /***
  *** BSD STYLE TERMIOS
  ***     Uses the termios(4) interface.
+ ***     This file included automatically by the PLATFORM section of tetris.c   ***
  ***/
 #include <stdio.h>
 #include <termios.h>

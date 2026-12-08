@@ -332,6 +332,7 @@ void Clear(void)
     Redraw(ALL);
 }
 
+// PLATFORM SPECIFIC INCLUDES
 #ifdef _WIN32
 #include "tetris-win32.c"
 #endif

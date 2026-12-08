@@ -1,6 +1,7 @@
-/*** UNIX                                                    ***
- ***     Linux, and other non-BSD unix compatible terminals. ***
- ***                                                         ***/
+/*** UNIX                                                                       ***
+ ***     Linux, and other non-BSD unix compatible terminals.                    ***
+ ***     This file included automatically by the PLATFORM section of tetris.c   ***
+ ***                                                                            ***/
 #include <stdio.h>
 #include <termio.h>
 

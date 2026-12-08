@@ -1,6 +1,8 @@
 /*** MICROSOFT WINDOWS 10 and up                                                ***
  ***     Only in Windows 10 did Microsoft Windows start supporting ANSI/VT100   ***
- ***     escape sequences (like it used to in old DOS days w/ANSI.SYS)          ***/
+ ***     escape sequences (like it used to in old DOS days w/ANSI.SYS)          ***
+ ***     This file included automatically by the PLATFORM section of tetris.c   ***
+ ***/
 
 static DWORD old_cmode = 0;
 
